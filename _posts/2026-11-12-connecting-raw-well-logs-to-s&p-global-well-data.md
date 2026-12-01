@@ -84,7 +84,7 @@ When a geologist uses specialized desktop software to open that messy LAS text f
 
 Just like the physical well bore, the depth on the Y-axis increases as you go down the page, starting near zero at the surface and dropping down to roughly 3,650 feet at the bottom.
 
-In the left track, the green squiggly line represents the Gamma Ray (GR) measurements. When the line kicks far to the right, it usually indicates shale; when it pulls back to the left, it indicates reservoir rocks like sandstone or limestone. In the right track, the black line is the Deep Resistivity (RILD), plotted on a logarithmic scale. Large kicks to the right mean high resistivity, which is exactly what operators look for to spot trapped hydrocarbons.
+In the left track, the green squiggly line represents the Gamma Ray (GR) measurements. When the line kicks far to the right, it usually indicates shale; when it pulls back to the left, it indicates reservoir rocks like sandstone or limestone. In the right track, the black line is the Deep Resistivity (RILD), plotted on a logarithmic scale. Large kicks to the right mean high resistivity, which is one of the things operators look for to spot trapped hydrocarbons.
 
 You will also notice the tan shaded area at the bottom covering roughly the final 700 feet. This is the "porosity pass." Because running logging tools is expensive, operators often log Gamma Ray and Resistivity for the entire well to map the geology, but only run the additional Porosity tools across their specific target zone at the bottom where they intend to produce oil.
 
@@ -108,7 +108,7 @@ S&P has a variety of [upstream datasets](https://energy.spglobal.com/2023-nam-up
 
 By centralizing this data in Databricks, you stop analyzing well logs in a vacuum. Instead, you can join your raw subsurface data with your internal operational datasets and enriched market intelligence from S&P Global to unlock massive use cases. Some ideas that come to mind are:
 
-- **Completion Optimization (Frack Design):** You know what the rock looks like from your well logs (Gamma Ray, Porosity). You know exactly how you fractured it from your internal completions data (proppant volume, pump pressure). By joining this in Databricks with S&P Global’s basin-wide production data, you can answer interesting questions like: "Did our specific frack design in this specific rock type yield a better 90-day initial production (IP90) rate than our competitors drilling in the same formation?"
+- **Completion Optimization (Frac Design):** You know what the rock looks like from your well logs (Gamma Ray, Porosity). You know exactly how you fractured it from your internal completions data (proppant volume, pump pressure). By joining this in Databricks with S&P Global’s basin-wide production data, you can answer interesting questions like: "Did our specific frac design in this specific rock type yield a better 90-day initial production (IP90) rate than our competitors drilling in the same formation?"
 - **Competitor Benchmarking & M&A:** Your well logs give you high-resolution truth about the geology under your specific leases. By joining your logs with S&P Global’s vast database of competitor well locations, drilling trajectories, and historical production, your team can identify basin "sweet spots." If S&P data shows a competitor is producing poorly from a zone that your logs prove is highly saturated, their acreage might be a prime acquisition target.
 
 ---
@@ -123,7 +123,7 @@ To visualize how well log data and S&P data could fit together, I built a Databr
 
 All 374 log files are on a map and in a filterable table. You can filter by county, operator, well status from S&P, service company and log date. You can also filter by curve, for example to find wells with a density log covering 3,000–3,500 ft. Each file is tagged by how well it matched S&P. It could be one well, several wells (sidetracks and re-entries), no match, or no API at all.
 
-I can pan around the map and click any well. That opens its Well Detail page, which puts the LAS header next to S&P's master record and highlights any disagreement. For MINIUM R #1-32, S&P knows the well as SHAW, a reminder that free-text LAS headers can't be trusted as join keys. Below that are every LAS file that shares the same API and S&P's own list of logging jobs, so you can see when S&P knows of runs we don't hold. There is also a table of statistics for each curve, an interactive log plot with depth increasing down the page, and S&P lease production over time. Each panel is a small query that runs as the signed-in user. The log plot reads only the samples it needs from 52 million rows and thins them to about 2,000 points per curve.
+I can pan around the map and click any well. That opens its Well Detail page, which puts the LAS header next to S&P's master record and highlights any disagreement. For MINIUM R #1-32, S&P knows the well as SHAW, a reminder that free-text LAS headers can't be trusted as join keys. Below that are all the LAS files that share the same API, along with S&P's own list of logging jobs, so you can see when S&P knows of runs we don't hold. There is also a table of statistics for each curve, an interactive log plot with depth increasing down the page, and S&P lease production over time. Each panel is a small query that runs as the signed-in user. The log plot reads only the samples it needs from 52 million rows and thins them to about 2,000 points per curve.
 
 In the first screenshot, we can see some details around the discrepancies between the raw LAS header and the trusted S&P Global master record.
 
@@ -159,11 +159,33 @@ A Genie space over the LAS tables and the S&P views lets you mix log readings wi
 
 "Which dry, abandoned, or low-producing wells (no S&P production or under 10,000 bbl cumulative lease oil) have at least 20 continuous feet with gamma ray under 50 API, deep resistivity over 20 ohm-m, and density porosity above 12%? List the operator, county, status, and depth interval."
 
+This question looks for bypassed pay: wells that were written off or underperformed, but whose logs still show a clean, porous, resistive interval. Operators use this kind of screen to find re-entry and recompletion candidates, and acquirers use it to spot undervalued acreage. It's the competitor benchmarking and M&A idea from earlier in this post, turned into a single question.
+
+The first answer was wrong, and it's worth explaining how. Genie returned 124 intervals, and almost none of them held up. The mistakes were the same traps from the LAS section:
+
+- It treated RLL3, the shallow resistivity curve, as deep resistivity.
+- It counted readings taken while the tool was in mud or casing as rock. Bulk density near 1 g/cc is drilling fluid, not formation.
+- It skipped files that store porosity as a fraction (0.12 rather than 12) and files that record depth upward.
+- It labeled wells with no API number as having "no S&P production", when they simply couldn't be matched.
+
+None of this was a SQL problem. The SQL did exactly what it was told. The problem was missing domain context, so I added these rules to the Genie space's instructions, along with a worked example query.
+
 ![Ask the Data](/blog/assets/images/blog_images/connecting-raw-well-logs-to-s&p-global-well-data/ask_the_data.png){: style="display:block; margin:0 auto;" }
 
-This question is useful because it looks for bypassed pay: wells that were written off or underperformed, but whose logs still show a clean, porous, resistive interval. Operators use this kind of screen to find re-entry and recompletion candidates, and acquirers use it to spot undervalued acreage. It's the competitor benchmarking and M&A idea from earlier in this post, turned into a single question. Answering it needs the LAS curves, the S&P well status, and the S&P production history together, which is exactly the join this project was built to make.
+The same question now returns 21 intervals across 17 wells, in under a minute. Most of them still aren't pay. 19 of the 21 sit between roughly 300 and 1,650 ft, and in western Kansas that depth is likely shallow chalk or freshwater sand. Those layers pass a gamma ray, resistivity and porosity screen without holding any oil. 
 
-Confirming pay would still need water saturation and cutoffs specific to the formation.
+Two deeper intervals are the ones worth a closer look:
+
+| Operator | County | S&P status | Interval (ft) |
+|---|---|---|---|
+| LEBSACK OIL PROD INC | Finney | Oil producer | 4,134.5 to 4,159.5 |
+| MERIT ENERGY CO LLC | Kearny | Oil producer | 4,110.0 to 4,162.75 |
+
+Both are listed by S&P as oil producers but have no linked production records. That's more likely a gap in the production link than a sign that the wells never produced, and it's the kind of thing you'd want to chase down before calling either one a candidate.
+
+That's the real lesson from this question. Getting the join right was the easy part. Getting a trustworthy answer took the same care as the parsing: knowing which curve is which, what units it's in, and when a reading isn't rock at all.
+
+A screen like this is a starting point for a petrophysicist, not a replacement for one. Confirming pay would still need water saturation and cutoffs specific to each formation.
 
 ---
 
@@ -173,10 +195,10 @@ This project started as a curiosity. I wanted to see what it would take to get r
 
 374 LAS files, an 80-line parser, and about 15 minutes of compute time gave us three clean Delta tables and 52 million depth-indexed measurements ready to query. The Genie App Builder let me stand up an interactive explorer without writing a front end, and the S&P join on the 10-digit API number filled in the gaps that raw LAS headers can't be trusted to provide (operator names, well status, production history).
 
-I think the most interesting part of this exercise was seeing how much value falls out once you stop treating well logs as standalone files. The moment you join subsurface measurements with production data and well metadata in one place, questions that used to require a geologist, a petrophysicist, and a data analyst all sitting in the same room become a single query. The bypassed pay screen at the end of this post is a good example. That question touches LAS curves, S&P well status, and S&P production history all at once, and it ran in seconds.
+I think the most interesting part of this exercise was seeing how much value falls out once you stop treating well logs as standalone files. The moment you join subsurface measurements with production data and well metadata in one place, questions that used to require a geologist, a petrophysicist, and a data analyst all sitting in the same room become a single query to start the conversation. The bypassed pay screen at the end of this post is a good example. That question touches LAS curves, S&P well status, and S&P production history all at once, and it ran in seconds.
 
 I am still very much learning the upstream space. I am not a geologist or a petrophysicist, and confirming pay from a log still requires domain expertise and formation-specific cutoffs that I don't have. But I think the data engineering pattern here is solid, and it scales. If 374 files from Kansas work, 50,000 files from a corporate log library work the same way.
 
-If you're working with well log data and want to try something similar, I'd love to hear from you. All the parsing code is open source and the S&P Global Energy datasets are available through their upstream solutions.
+If you're working with well log data and want to try something similar, I'd love to hear from you.
 
 Thanks for reading 😀
